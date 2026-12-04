@@ -1,0 +1,13 @@
+# Temporary files & decompiled Android workspace
+temp/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

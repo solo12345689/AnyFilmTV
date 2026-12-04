@@ -1,0 +1,20 @@
+/*
+  Access-Control-Allow-Origin: *
+  Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Access-Control-Allow-Headers: *
+  Access-Control-Expose-Headers: Content-Length, Content-Range, Content-Type, Accept-Ranges
+
+/channels.json
+  Cache-Control: public, max-age=300
+  Content-Type: application/json; charset=utf-8
+  Access-Control-Allow-Origin: *
+
+/api/*
+  Cache-Control: public, max-age=60
+  Access-Control-Allow-Origin: *
+
+/*.js
+  Cache-Control: no-cache, must-revalidate
+
+/*.html
+  Cache-Control: no-cache, must-revalidate

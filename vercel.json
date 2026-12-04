@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "regions": ["bom1"],
+  "cleanUrls": true,
+  "rewrites": [
+    { "source": "/proxy", "destination": "/api/proxy" },
+    { "source": "/api/token", "destination": "/api/token" },
+    { "source": "/api/channels", "destination": "/api/channels" },
+    { "source": "/embed", "destination": "/embed.html" },
+    { "source": "/docs", "destination": "/docs.html" }
+  ]
+}

@@ -1,0 +1,922 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>Live Stream Player - AnyFilm TV</title>
+  <link rel="icon" type="image/png" href="/logo.png">
+  <script>
+    // ============================================================
+    // SECURITY LAYER 1: Sandbox & Environment Detection
+    // Runs BEFORE anything else loads — kills the page immediately
+    // if the iframe is sandboxed in a way that breaks playback.
+    // ============================================================
+    (function _securityBootstrap() {
+      // --- 1a. Detect restrictive sandbox ---
+      // A sandboxed iframe loses access to window.top, cookies,
+      // localStorage, and cannot call postMessage cross-origin.
+      // We fingerprint the missing capabilities.
+      var sandboxed = false;
+
+      // Test 1: access to localStorage is blocked in sandbox without 'allow-same-origin'
+      try {
+        localStorage.setItem('_sc', '1');
+        localStorage.removeItem('_sc');
+      } catch (e) {
+        sandboxed = true;
+      }
+
+      // Test 2: encrypted media requires 'allow-scripts' + 'allow-same-origin' together
+      // If navigator.requestMediaKeySystemAccess is blocked the DRM pipeline will fail
+      if (typeof window.MediaKeys === 'undefined' && typeof navigator.requestMediaKeySystemAccess === 'undefined') {
+        sandboxed = true;
+      }
+
+      // Test 3: If document.domain throws or is frozen, same-origin is stripped
+      try {
+        var d = document.domain;
+        if (d === '' && window.self !== window.top) {
+          // inside a cross-origin sandboxed frame with no same-origin
+          sandboxed = true;
+        }
+      } catch (e) {
+        sandboxed = true;
+      }
+
+      // Test 4: Detect if 'allow-presentation' missing (PiP / fullscreen blocked)
+      // We'll check at runtime too but flag here
+      if (typeof document.pictureInPictureEnabled !== 'undefined' && !document.pictureInPictureEnabled) {
+        // Not fatal alone but tracked
+      }
+
+      if (sandboxed) {
+        document.addEventListener('DOMContentLoaded', function () {
+          document.body.innerHTML =
+            '<div style="display:flex;align-items:center;justify-content:center;height:100%;background:#0a0a0a;color:#666;font-family:sans-serif;font-size:13px;text-align:center;padding:20px;">' +
+            '<div><div style="font-size:28px;margin-bottom:12px;">🔒</div>' +
+            '<div style="color:#e50914;font-weight:700;font-size:15px;margin-bottom:8px;">Playback Blocked</div>' +
+            '<div>This player cannot run inside a sandboxed iframe.<br>Remove the <code>sandbox</code> restriction or use a direct link.</div></div></div>';
+        });
+        // Also nuke shaka before it loads any keys
+        window.__SANDBOXED__ = true;
+      }
+
+      // ============================================================
+      // SECURITY LAYER 2: Anti-Debugging
+      // ============================================================
+
+      var _devOpen = false;
+      var _devCheck = function () {
+        var t0 = performance.now();
+        var _dummy = { toString: function () { _devOpen = true; return ''; } };
+        var t1 = performance.now();
+        if (t1 - t0 > 200) {
+          _devOpen = true;
+        }
+      };
+
+      // 2b. Debugger & window-size detector (catches 3-dot menu -> More Tools -> Developer Tools)
+      var _devInterval = null;
+      _devInterval = setInterval(function () {
+        var before = performance.now();
+        try { (function () {}).constructor('debugger')(); } catch (_) {}
+        var after = performance.now();
+        var isDesktop = window.innerWidth > 768 && !('ontouchstart' in window);
+        var dockedOpen = isDesktop && ((window.outerWidth - window.innerWidth > 180) || (window.outerHeight - window.innerHeight > 180));
+        if (after - before > 120 || dockedOpen) {
+          var v = document.getElementById('video-player');
+          if (v) {
+            v.pause();
+            v.removeAttribute('src');
+            v.load();
+          }
+          _devOpen = true;
+          document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;background:#0a0a0a;color:#fff;font-family:sans-serif;text-align:center;padding:20px;"><div><div style="font-size:18px;font-weight:800;color:#e50914;margin-bottom:8px;">Debugging Blocked</div><div style="font-size:12.5px;color:#888;">Please close Developer Tools and reload.</div></div></div>';
+        }
+      }, 1000);
+
+      // 2c. Right-click context menu disable
+      document.addEventListener('contextmenu', function (e) {
+        e.preventDefault();
+        return false;
+      }, true);
+
+      // 2d. Disable common DevTools keyboard shortcuts
+      document.addEventListener('keydown', function (e) {
+        if (e.keyCode === 123) { e.preventDefault(); return false; }
+        if (e.ctrlKey && e.shiftKey && [73, 74, 67].includes(e.keyCode)) {
+          e.preventDefault(); return false;
+        }
+        if (e.ctrlKey && e.keyCode === 85) { e.preventDefault(); return false; }
+        if (e.ctrlKey && e.keyCode === 83) { e.preventDefault(); return false; }
+      }, true);
+
+      // 2e. Freeze console.log to swallow accidental leaks
+      try {
+        var _noop = function () {};
+        window._dbg = { log: console.log.bind(console), warn: console.warn.bind(console), error: console.error.bind(console) };
+        console.log = _noop;
+        console.warn = _noop;
+        console.info = _noop;
+        console.debug = _noop;
+        console.dir = _noop;
+        console.table = _noop;
+      } catch (_) {}
+
+    })();
+  </script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+    body, html {
+      width: 100%;
+      height: 100%;
+      background: #000;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      user-select: none;
+    }
+    #player-container {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+    }
+
+    .player-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      background: linear-gradient(
+        to bottom,
+        transparent 60%,
+        rgba(0, 0, 0, 0.8) 100%
+      );
+      opacity: 1;
+      transition: opacity 0.3s ease;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    #player-container.idle .player-overlay {
+      opacity: 0;
+    }
+
+    .bottom-bar {
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      pointer-events: auto;
+    }
+
+    .ctrl-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .ctrl-btn {
+      background: transparent;
+      border: none;
+      color: #fff;
+      cursor: pointer;
+      width: 32px;
+      height: 32px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .ctrl-btn svg {
+      width: 18px;
+      height: 18px;
+    }
+
+    .track-select-pill {
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 8px;
+      border-radius: 6px;
+      outline: none;
+      cursor: pointer;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      transition: all 0.2s ease;
+      font-family: inherit;
+    }
+
+    .track-select-pill:hover {
+      background: rgba(255, 255, 255, 0.2);
+      border-color: rgba(255, 255, 255, 0.4);
+    }
+
+    .track-select-pill option {
+      background: #181818;
+      color: #fff;
+    }
+
+    .volume-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .volume-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 68px;
+      height: 4px;
+      background: rgba(255, 255, 255, 0.25);
+      border-radius: 2px;
+      outline: none;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .volume-slider:hover {
+      height: 5px;
+    }
+
+    .volume-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #fff;
+      cursor: pointer;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+      transition: transform 0.15s ease;
+    }
+
+    .volume-slider::-webkit-slider-thumb:hover {
+      transform: scale(1.2);
+    }
+
+    :root {
+      --accent: #e50914;
+      --accent-fg: #fff;
+    }
+
+    .live-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--accent);
+      border: 1px solid var(--accent);
+      color: var(--accent-fg);
+      padding: 3px 8px;
+      border-radius: 12px;
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.5px;
+    }
+
+    .live-dot {
+      width: 6px;
+      height: 6px;
+      background: var(--accent-fg);
+      border-radius: 50%;
+    }
+
+    #player-container.is-down .player-overlay,
+    #player-container.is-down .video-spinner {
+      display: none !important;
+    }
+
+    .loading-overlay {
+      position: absolute;
+      inset: 0;
+      background: #000;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      gap: 12px;
+      z-index: 30;
+    }
+
+    .spinner {
+      width: 36px;
+      height: 36px;
+      border: 3px solid rgba(255, 255, 255, 0.1);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+
+    .video-spinner {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 48px;
+      height: 48px;
+      border: 4px solid rgba(255, 255, 255, 0.15);
+      border-top-color: var(--accent);
+      border-right-color: rgba(255, 255, 255, 0.25);
+      border-radius: 50%;
+      animation: embed-spin 0.8s linear infinite;
+      display: none;
+      z-index: 25;
+      pointer-events: none;
+      box-shadow: 0 0 20px rgba(0, 0, 0, 0.4);
+    }
+
+    @keyframes embed-spin {
+      0% { transform: translate(-50%, -50%) rotate(0deg); }
+      100% { transform: translate(-50%, -50%) rotate(360deg); }
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/shaka-player/4.11.7/shaka-player.compiled.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+</head>
+<body>
+  <div id="player-container">
+    <video id="video-player" playsinline></video>
+
+    <!-- Center Floating Video Spinner for Buffer & Connecting -->
+    <div class="video-spinner" id="video-spinner"></div>
+
+    <!-- Bottom Controls Overlay Only -->
+    <div class="player-overlay" id="player-overlay">
+      <div class="bottom-bar">
+        <div class="ctrl-group">
+          <button class="ctrl-btn" id="play-btn" title="Play/Pause">
+            <svg id="play-icon" viewBox="0 0 24 24" fill="currentColor">
+              <polygon points="5 3 19 12 5 21 5 3"></polygon>
+            </svg>
+            <svg id="pause-icon" viewBox="0 0 24 24" fill="currentColor" style="display: none;">
+              <rect x="6" y="4" width="4" height="16"></rect>
+              <rect x="14" y="4" width="4" height="16"></rect>
+            </svg>
+          </button>
+          <div class="volume-group">
+            <button class="ctrl-btn" id="mute-btn" title="Mute/Unmute">
+              <svg id="vol-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+              </svg>
+              <svg id="mute-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display: none;">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <line x1="23" y1="9" x2="17" y2="15"></line>
+                <line x1="17" y1="9" x2="23" y2="15"></line>
+              </svg>
+            </button>
+            <input type="range" class="volume-slider" id="volume-slider" min="0" max="1" step="0.05" value="1" title="Volume" />
+          </div>
+          <span class="live-pill">
+            <span class="live-dot"></span>
+            LIVE
+          </span>
+        </div>
+
+        <div class="ctrl-group">
+          <!-- Audio Selector -->
+          <select class="track-select-pill" id="audio-select" title="Audio Language">
+            <option value="auto">Audio: Auto</option>
+          </select>
+
+          <!-- Quality Selector -->
+          <select class="track-select-pill" id="quality-select" title="Video Quality">
+            <option value="auto">Quality: Auto (ABR)</option>
+          </select>
+
+          <!-- Picture in Picture -->
+          <button class="ctrl-btn" id="pip-btn" title="Picture in Picture">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+              <rect x="12" y="9" width="8" height="6" rx="1" fill="currentColor"></rect>
+            </svg>
+          </button>
+
+          <!-- Fullscreen -->
+          <button class="ctrl-btn" id="fs-btn" title="Fullscreen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Initial Loading Overlay -->
+    <div class="loading-overlay" id="loading-overlay">
+      <div class="spinner"></div>
+      <div id="loading-text" style="font-size: 13px; color: #888;">Connecting to live stream...</div>
+    </div>
+
+  </div>
+
+  <script>
+    async function initEmbedPlayer() {
+      // ── Runtime Sandbox/Origin Guard ──────────────────────────────
+      var isRestrictedSandbox = false;
+      if (window.__SANDBOXED__) {
+        isRestrictedSandbox = true;
+      } else {
+        try {
+          if (window.origin === 'null' || window.location.origin === 'null') isRestrictedSandbox = true;
+          localStorage.setItem('_sb_chk', '1');
+          localStorage.removeItem('_sb_chk');
+        } catch (e) {
+          isRestrictedSandbox = true;
+        }
+      }
+
+      if (isRestrictedSandbox) {
+        document.getElementById('loading-overlay').innerHTML =
+          '<div style="display:flex;flex-direction:column;align-items:center;gap:14px;">' +
+          '<div style="font-size:28px;">🔒</div>' +
+          '<div style="color:#e50914;font-weight:700;font-size:14px;">Playback Blocked</div>' +
+          '<div style="color:#666;font-size:12px;text-align:center;max-width:260px;">This player cannot run inside a sandboxed iframe.<br>Remove <code>sandbox</code> or add <code>allow-same-origin allow-scripts</code>.</div>' +
+          '</div>';
+        return;
+      }
+
+      shaka.polyfill.installAll();
+
+      const container = document.getElementById("player-container");
+      const video = document.getElementById("video-player");
+      const player = new shaka.Player(video);
+      const loading = document.getElementById("loading-overlay");
+      const loadingText = document.getElementById("loading-text");
+      const playBtn = document.getElementById("play-btn");
+      const playIcon = document.getElementById("play-icon");
+      const pauseIcon = document.getElementById("pause-icon");
+      const muteBtn = document.getElementById("mute-btn");
+      const volIcon = document.getElementById("vol-icon");
+      const muteIcon = document.getElementById("mute-icon");
+      const fsBtn = document.getElementById("fs-btn");
+      const pipBtn = document.getElementById("pip-btn");
+      const audioSelect = document.getElementById("audio-select");
+      const qualitySelect = document.getElementById("quality-select");
+      let activeChannel = null;
+      let idleTimer = null;
+
+      function resetIdle() {
+        container.classList.remove("idle");
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          if (!video.paused) container.classList.add("idle");
+        }, 3000);
+      }
+      container.onmousemove = resetIdle;
+      container.ontouchstart = resetIdle;
+
+      function togglePlay() {
+        if (video.paused) video.play();
+        else video.pause();
+      }
+      playBtn.onclick = (e) => { e.stopPropagation(); togglePlay(); };
+      container.onclick = (e) => {
+        if (e.target.closest(".bottom-bar")) return;
+        togglePlay();
+      };
+      video.onplay = () => { playIcon.style.display = "none"; pauseIcon.style.display = "block"; };
+      video.onpause = () => { playIcon.style.display = "block"; pauseIcon.style.display = "none"; };
+
+      const volSlider = document.getElementById("volume-slider");
+
+      function updateVolumeUI() {
+        if (video.muted || video.volume === 0) {
+          volIcon.style.display = "none";
+          muteIcon.style.display = "block";
+        } else {
+          volIcon.style.display = "block";
+          muteIcon.style.display = "none";
+          if (volSlider) volSlider.value = video.volume;
+        }
+      }
+      video.addEventListener("volumechange", updateVolumeUI);
+      updateVolumeUI();
+
+      if (volSlider) {
+        volSlider.oninput = (e) => {
+          e.stopPropagation();
+          video.volume = parseFloat(volSlider.value);
+          video.muted = (video.volume === 0);
+          updateVolumeUI();
+        };
+      }
+
+      muteBtn.onclick = (e) => {
+        e.stopPropagation();
+        video.muted = !video.muted;
+        if (!video.muted && video.volume === 0) {
+          video.volume = 0.5;
+          if (volSlider) volSlider.value = 0.5;
+        }
+        updateVolumeUI();
+      };
+
+      fsBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (!document.fullscreenElement) container.requestFullscreen().catch(() => {});
+        else document.exitFullscreen().catch(() => {});
+      };
+
+      function configureLiveMediaSession() {
+        if ("mediaSession" in navigator && activeChannel) {
+          try {
+            navigator.mediaSession.metadata = new MediaMetadata({
+              title: activeChannel.name,
+              artist: "AnyFilm Live TV",
+              album: activeChannel.group || "Live TV",
+              artwork: [
+                { src: activeChannel.logo || "/logo.png", sizes: "512x512", type: "image/png" }
+              ]
+            });
+            // Suppress VOD scrubber & astronomical 498,855h epoch timestamp in PiP
+            navigator.mediaSession.setPositionState({
+              duration: Infinity,
+              playbackRate: 1.0,
+              position: 0.0
+            });
+            navigator.mediaSession.setActionHandler("seekbackward", null);
+            navigator.mediaSession.setActionHandler("seekforward", null);
+            navigator.mediaSession.setActionHandler("seekto", null);
+          } catch (_) {}
+        }
+      }
+
+      pipBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (document.pictureInPictureElement) {
+          document.exitPictureInPicture().catch(() => {});
+        } else if (document.pictureInPictureEnabled) {
+          configureLiveMediaSession();
+          video.requestPictureInPicture().catch(() => {});
+        }
+      };
+
+      video.addEventListener("enterpictureinpicture", () => {
+        configureLiveMediaSession();
+      });
+
+      audioSelect.onchange = (e) => {
+        e.stopPropagation();
+        const lang = audioSelect.value;
+        if (lang === "auto") {
+          const tracks = player.getVariantTracks();
+          if (tracks.length > 0) player.selectVariantTrack(tracks[0], false);
+        } else {
+          player.selectAudioLanguage(lang);
+        }
+      };
+
+      qualitySelect.onchange = (e) => {
+        e.stopPropagation();
+        const val = qualitySelect.value;
+        if (val === "auto") {
+          player.configure({ abr: { enabled: true } });
+        } else {
+          player.configure({ abr: { enabled: false } });
+          const height = parseInt(val, 10);
+          const tracks = player.getVariantTracks().filter(t => t.height === height);
+          if (tracks.length > 0) player.selectVariantTrack(tracks[0], true);
+        }
+      };
+
+      function updateTracks() {
+        try {
+          const tracks = player.getVariantTracks();
+          const languages = [...new Set(tracks.map(t => t.language).filter(Boolean))];
+          const curAudio = audioSelect.value;
+          audioSelect.innerHTML = `<option value="auto">Audio: Auto</option>`;
+          languages.forEach(l => {
+            const opt = document.createElement("option");
+            opt.value = l;
+            opt.textContent = `Audio: ${l.toUpperCase()}`;
+            if (l === curAudio) opt.selected = true;
+            audioSelect.appendChild(opt);
+          });
+
+          const heights = [...new Set(tracks.map(t => t.height).filter(Boolean))].sort((a,b) => b - a);
+          const curQuality = qualitySelect.value;
+          qualitySelect.innerHTML = `<option value="auto">Quality: Auto (ABR)</option>`;
+          heights.forEach(h => {
+            const opt = document.createElement("option");
+            opt.value = h.toString();
+            opt.textContent = `${h}p`;
+            if (h.toString() === curQuality) opt.selected = true;
+            qualitySelect.appendChild(opt);
+          });
+        } catch (_) {}
+      }
+
+      player.addEventListener("adaptation", updateTracks);
+
+      function setSpinner(show) {
+        const sp = document.getElementById("video-spinner");
+        if (sp) sp.style.display = show ? "block" : "none";
+      }
+
+      player.addEventListener("buffering", (e) => setSpinner(e.buffering));
+      video.addEventListener("waiting", () => setSpinner(true));
+      video.addEventListener("stalled", () => setSpinner(true));
+      video.addEventListener("playing", () => setSpinner(false));
+      video.addEventListener("timeupdate", () => {
+        if (!video.paused && video.readyState >= 3) setSpinner(false);
+      });
+
+      let embedStreamCookie = "";
+
+      player.getNetworkingEngine().registerRequestFilter((type, request) => {
+        const url = request.uris[0];
+        if (!url) return;
+
+        const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+        if (isLocal) {
+          if (
+            url.includes("localhost:8080/") &&
+            !url.includes("/proxy") &&
+            !url.includes("/api") &&
+            (url.includes(".dash") || url.includes(".m4s") || url.includes(".ts")) &&
+            activeChannel
+          ) {
+            const filename = url.split("/").pop();
+            const baseUrl = activeChannel._streamUrl || "";
+            const cdnBase = baseUrl.substring(0, baseUrl.lastIndexOf("/"));
+            const fullCdnUrl = `${cdnBase}/dash/${filename}`;
+            request.uris[0] = `/proxy?url=${encodeURIComponent(fullCdnUrl)}`;
+            return;
+          }
+
+          if (
+            !url.includes("localhost:") &&
+            !url.includes("127.0.0.1:") &&
+            (url.startsWith("http://") || url.startsWith("https://"))
+          ) {
+            request.uris[0] = `/proxy?url=${encodeURIComponent(url)}`;
+          }
+        } else {
+          // === DEPLOYED MODE ===
+          // Route livetgtv proxy & HTTP JP relay URLs through our own /api/proxy to avoid CORS/Mixed-Content
+          if (url.includes("livetgtv.lovable.app/api/") || url.includes("103.255.250.188") || url.includes("103-255-250-188.sslip.io")) {
+            request.uris[0] = `/api/proxy?url=${encodeURIComponent(url)}`;
+            return;
+          }
+
+          // Inject channel-specific cookie ONLY for Jio CDN URLs (not proxy URLs)
+          if (embedStreamCookie && url.includes("jiotvpllive.cdn.jio.com") &&
+              (type === shaka.net.NetworkingEngine.RequestType.MANIFEST || type === shaka.net.NetworkingEngine.RequestType.SEGMENT)) {
+            if (!url.includes("__hdnea__=")) {
+              const cookie = embedStreamCookie.replace("__hdnea__=", "");
+              const delim = url.includes("?") ? "&" : "?";
+              request.uris[0] = `${url}${delim}__hdnea__=${cookie}`;
+            }
+          }
+        }
+      });
+
+      player.configure({
+        streaming: {
+          rebufferingGoal: 0.5,
+          bufferingGoal: 6,
+          bufferBehind: 15,
+          lowLatencyMode: false,
+          safeSeekOffset: 2,
+          stallEnabled: true,
+          stallThreshold: 2.0,
+          stallSkip: 0.5,
+          retryParameters: {
+            maxAttempts: 5,
+            baseDelay: 400,
+            backoffFactor: 1.5,
+            timeout: 10000
+          }
+        },
+        manifest: {
+          dash: {
+            autoCorrectDrift: true,
+            ignoreDrmInfo: false
+          }
+        },
+        abr: {
+          enabled: true,
+          defaultBandwidthEstimate: 1200000
+        }
+      });
+
+      // Auto-unfreeze watchdog
+      let lastPos = -1;
+      let stuckCounter = 0;
+      setInterval(() => {
+        if (!video.paused) {
+          if (player.isBuffering && player.isBuffering()) {
+            stuckCounter = 0;
+            return;
+          }
+          const cur = video.currentTime;
+          if (lastPos > 0 && Math.abs(cur - lastPos) < 0.05) {
+            stuckCounter++;
+            if (stuckCounter === 3) { // 9 seconds
+              try {
+                const range = player.seekRange();
+                if (range && range.end) {
+                  video.currentTime = Math.max(range.start, range.end - 5);
+                  video.play().catch(() => {});
+                }
+              } catch (_) {}
+            }
+          } else {
+            stuckCounter = 0;
+          }
+          lastPos = cur;
+        }
+      }, 3000);
+
+      const params = new URLSearchParams(window.location.search);
+      const targetId = params.get("id");
+      const targetName = params.get("name");
+      const rawColour = (params.get("colour") || "").trim().replace(/^#/, "");
+      if (/^[0-9a-fA-F]{6}$/.test(rawColour)) {
+        const r = parseInt(rawColour.slice(0, 2), 16);
+        const g = parseInt(rawColour.slice(2, 4), 16);
+        const b = parseInt(rawColour.slice(4, 6), 16);
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        document.documentElement.style.setProperty("--accent", `#${rawColour}`);
+        document.documentElement.style.setProperty("--accent-fg", lum > 0.6 ? "#000" : "#fff");
+      }
+
+      // Use URL path for embed/watch format: /embed/jo-1392 or /embed/143 or /watch/143
+      let embedChannelId = targetId;
+      if (!embedChannelId) {
+        const pathMatch = window.location.pathname.match(/\/(?:embed|watch)\/([^/?]+)/);
+        if (pathMatch) embedChannelId = decodeURIComponent(pathMatch[1]);
+      }
+
+      try {
+        // Resolve the stream dynamically via /api/stream
+        let channelId = embedChannelId;
+
+        // If we only have a name, look it up from the channel list first
+        if (!channelId && targetName) {
+          let resp = await fetch("/api/channels").catch(() => null);
+          if (!resp || !resp.ok) resp = await fetch("/channels.json");
+          const channels = await resp.json();
+          const ch = channels.find(c => c.name.toLowerCase().includes(targetName.toLowerCase()));
+          if (ch) channelId = ch.id;
+        }
+
+        if (!channelId) {
+          loadingText.textContent = "No channel specified";
+          return;
+        }
+
+        loadingText.textContent = "Resolving stream...";
+        const streamResp = await fetch(`/api/stream?id=${encodeURIComponent(channelId)}`);
+        if (!streamResp.ok) throw new Error("Stream resolve failed (" + streamResp.status + ")");
+        const streamData = await streamResp.json();
+
+        activeChannel = {
+          id: streamData.id || channelId,
+          name: streamData.name || channelId,
+          logo: streamData.logo || "/logo.png",
+          group: streamData.category || "Live",
+          _streamUrl: (streamData.urls && streamData.urls[0]) || "",
+        };
+
+        const rawCandidates = [];
+        const pushCand = (u, cookie, ck) => {
+          if (u) rawCandidates.push({ url: u, cookie: cookie || "", clearKeys: ck || {} });
+        };
+        (streamData.urls || []).forEach(u => pushCand(u, streamData.cookie, streamData.clearKeys));
+        (streamData.backups || []).forEach(b => {
+          let bKeys = b.clearKeys || {};
+          if (Object.keys(bKeys).length === 0 && b.keyId && b.key) {
+            bKeys = { [b.keyId]: b.key };
+          }
+          (b.urls || []).forEach(u => pushCand(u, b.cookie, bKeys));
+        });
+        const isKeylessCenc = (c) =>
+          Object.keys(c.clearKeys).length === 0 &&
+          (c.url.includes("cenc.mpd") || c.url.includes("/enc/"));
+        const candidates = [
+          ...rawCandidates.filter(c => !isKeylessCenc(c)),
+          ...rawCandidates.filter(c => isKeylessCenc(c)),
+        ];
+        if (candidates.length === 0) throw new Error("No stream URL available");
+
+        loadingText.textContent = "Loading stream...";
+        setSpinner(true);
+
+        let loaded = false;
+        let lastErr = null;
+        for (let i = 0; i < candidates.length; i++) {
+          const cand = candidates[i];
+          const freshKeys = cand.clearKeys || {};
+          embedStreamCookie = cand.cookie || "";
+          let streamUrl = cand.url;
+          activeChannel._streamUrl = streamUrl;
+
+          const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+          const isDirectCDN = streamUrl.includes("jiotvpllive.cdn.jio.com");
+          const isProxyStream = streamUrl.includes("livetgtv.lovable.app/api/") || streamUrl.includes("103.255.250.188") || streamUrl.includes("103-255-250-188.sslip.io");
+
+          if (isLocal) {
+            streamUrl = `/proxy?url=${encodeURIComponent(streamUrl)}`;
+          } else if (isDirectCDN && embedStreamCookie) {
+            const cookie = embedStreamCookie.replace("__hdnea__=", "");
+            const delim = streamUrl.includes("?") ? "&" : "?";
+            streamUrl = `${streamUrl}${delim}__hdnea__=${cookie}`;
+          } else if (isProxyStream) {
+            streamUrl = `/api/proxy?url=${encodeURIComponent(streamUrl)}`;
+          }
+
+          try {
+            const isJpHevcStream =
+              (activeChannel._streamUrl || "").includes("103-255-250-188.sslip.io") ||
+              (activeChannel._streamUrl || "").includes("103.255.250.188");
+
+            if (isJpHevcStream && typeof Hls !== "undefined" && Hls.isSupported()) {
+              try { await player.detach(); } catch (_) {}
+              await new Promise((resolve, reject) => {
+                const hls = new Hls({ enableWorker: true, lowLatencyMode: false });
+                hls.on(Hls.Events.MANIFEST_PARSED, () => resolve());
+                hls.on(Hls.Events.ERROR, (_, data) => {
+                  if (data && data.fatal) reject(new Error(data.details || "HLS fatal error"));
+                });
+                hls.loadSource(streamUrl);
+                hls.attachMedia(video);
+              });
+            } else {
+              await player.unload();
+              player.configure({ drm: { clearKeys: Object.keys(freshKeys).length > 0 ? freshKeys : {} } });
+              const isHLS = streamUrl.includes(".m3u8") || isProxyStream;
+              const mimeType = isHLS ? "application/x-mpegURL" : "application/dash+xml";
+              await player.load(streamUrl, null, mimeType);
+            }
+            loaded = true;
+            break;
+          } catch (candErr) {
+            lastErr = candErr;
+          }
+        }
+        if (!loaded) throw lastErr || new Error("All stream sources failed");
+        loading.style.display = "none";
+        updateTracks();
+        configureLiveMediaSession();
+
+        const targetVol = volSlider ? parseFloat(volSlider.value) : 1;
+        video.volume = Number.isFinite(targetVol) && targetVol > 0 ? targetVol : 1;
+        try {
+          video.muted = false;
+          await video.play();
+        } catch (playErr) {
+          console.warn("Unmuted autoplay rejected by browser in embed, muting:", playErr);
+          video.muted = true;
+          try {
+            await video.play();
+          } catch (e2) {}
+          const unmuteOnInteract = () => {
+            const v = volSlider ? parseFloat(volSlider.value) : 1;
+            video.volume = Number.isFinite(v) && v > 0 ? v : 1;
+            video.muted = false;
+            video.play().catch(() => {});
+            document.removeEventListener("pointerdown", unmuteOnInteract, true);
+            document.removeEventListener("keydown", unmuteOnInteract, true);
+          };
+          document.addEventListener("pointerdown", unmuteOnInteract, true);
+          document.addEventListener("keydown", unmuteOnInteract, true);
+        }
+      } catch (err) {
+        setSpinner(false);
+        console.error("Embed load error:", err);
+        container.classList.add("is-down");
+        loading.style.display = "flex";
+        loading.innerHTML =
+          '<div style="font-size:18px;font-weight:800;color:#fff;">Live TV down</div>' +
+          '<div style="font-size:13px;color:#999;">Channel is currently offline. Check after a few hours.</div>';
+      }
+    }
+
+    document.addEventListener("DOMContentLoaded", initEmbedPlayer);
+  </script>
+</body>
+</html>

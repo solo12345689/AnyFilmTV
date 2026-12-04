@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>AnyFilm Live TV</title>
+  <link rel="icon" type="image/png" href="/logo.png">
+  <link rel="stylesheet" href="/styles.css?v=9">
+  <!-- Shaka Player CDN & hls.js (for HEVC MPEG-TS streams) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/shaka-player/4.11.7/shaka-player.compiled.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+</head>
+<body>
+  <!-- Top Navigation Bar -->
+  <header class="navbar">
+    <div class="nav-brand">
+      <a href="/" style="display:inline-flex;align-items:center;gap:10px;text-decoration:none;">
+        <img src="/logo.png" alt="AnyFilm" class="brand-logo-img" />
+        <h1 class="brand-title"><span class="brand-white">ANY</span><span class="brand-red">FILM</span><span class="brand-tv"> TV</span></h1>
+      </a>
+      <span class="brand-badge"><span class="brand-dot"></span>LIVE</span>
+    </div>
+
+    <div class="nav-search">
+      <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="11" cy="11" r="8"></circle>
+        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+      </svg>
+      <input type="text" id="search-input" placeholder="Search channels (Star, Sony, Zee, Aaj Tak...)" autocomplete="off" />
+      <button id="search-clear-btn" class="search-clear" title="Clear search" style="display: none;">&times;</button>
+    </div>
+
+    <div class="nav-stats">
+      <a href="https://anyfilm.pages.dev/" target="_blank" rel="noopener" class="nav-app-btn" title="Download AnyFilm App" id="download-app-btn">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+          <polyline points="7 10 12 15 17 10"></polyline>
+          <line x1="12" y1="15" x2="12" y2="3"></line>
+        </svg>
+        <span class="nav-app-label">Get App</span>
+      </a>
+      <a href="/docs" class="nav-icon-btn" title="Developer Docs & Embed Guide (API)" id="docs-btn">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+        </svg>
+      </a>
+      <div class="status-pill">
+        <span class="status-dot"></span>
+        <span id="channel-count-text">Connecting...</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Application Body -->
+  <div class="app-container browse-mode" id="app-container">
+    <!-- Left Section: Video Player & Diagnostics -->
+    <main class="player-section">
+      <!-- Custom Cinema Player Viewport -->
+      <div class="player-wrapper" id="player-wrapper">
+        <video id="video-player" playsinline></video>
+
+        <!-- Loading Spinner -->
+        <div class="video-spinner" id="video-spinner"></div>
+
+        <!-- Channel Down / Stream Offline Overlay -->
+        <div class="player-down-overlay" id="player-down-overlay" style="display: none;">
+          <div class="player-down-title">Live TV down</div>
+          <div class="player-down-sub">Channel is currently offline. Check after a few hours.</div>
+          <button class="btn btn-primary player-down-btn" onclick="event.stopPropagation(); exitPlayerMode();">
+            &larr; All Channels
+          </button>
+        </div>
+
+        <!-- Center Click Splash Animation -->
+        <div class="center-splash" id="center-splash">
+          <svg id="splash-icon" width="32" height="32" viewBox="0 0 24 24" fill="currentColor">
+            <polygon points="5 3 19 12 5 21 5 3"></polygon>
+          </svg>
+        </div>
+
+        <!-- Floating Player Overlay (Bottom Bar Only, Top Clean) -->
+        <div class="player-overlay" id="player-overlay">
+          <!-- Bottom Control Bar -->
+          <div class="player-bottom-bar">
+            <!-- Left Controls: Play/Pause, Volume, Live Pill -->
+            <div class="bottom-left-controls">
+              <!-- Play / Pause -->
+              <button class="ctrl-btn" id="play-pause-btn" title="Play/Pause (Space)">
+                <svg id="play-icon" viewBox="0 0 24 24" fill="currentColor">
+                  <polygon points="5 3 19 12 5 21 5 3"></polygon>
+                </svg>
+                <svg id="pause-icon" viewBox="0 0 24 24" fill="currentColor" style="display: none;">
+                  <rect x="6" y="4" width="4" height="16"></rect>
+                  <rect x="14" y="4" width="4" height="16"></rect>
+                </svg>
+              </button>
+
+              <!-- Volume Control -->
+              <div class="volume-group">
+                <button class="ctrl-btn" id="mute-btn" title="Mute/Unmute (M)">
+                  <svg id="volume-high-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                    <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                  </svg>
+                  <svg id="volume-mute-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display: none;">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                    <line x1="23" y1="9" x2="17" y2="15"></line>
+                    <line x1="17" y1="9" x2="23" y2="15"></line>
+                  </svg>
+                </button>
+                <input type="range" class="volume-slider" id="volume-slider" min="0" max="1" step="0.05" value="1" />
+              </div>
+
+              <!-- LIVE Edge Sync Pill -->
+              <button class="live-edge-pill" id="live-sync-btn" title="Sync to Live Edge">
+                <span class="live-edge-dot"></span>
+                LIVE
+              </button>
+            </div>
+
+            <!-- Right Controls: Audio Tracks, Quality, PiP, Fullscreen -->
+            <div class="bottom-right-controls">
+              <!-- Audio Track Selector -->
+              <select class="track-select-pill" id="audio-select" title="Audio Language">
+                <option value="auto">Audio: Auto</option>
+              </select>
+
+              <!-- Video Quality Selector -->
+              <select class="track-select-pill" id="quality-select" title="Video Quality">
+                <option value="auto">Quality: Auto (ABR)</option>
+              </select>
+
+              <!-- Picture-in-Picture -->
+              <button class="ctrl-btn" id="pip-btn" title="Picture in Picture">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+                  <rect x="12" y="9" width="8" height="6" rx="1" fill="currentColor"></rect>
+                </svg>
+              </button>
+
+              <!-- Fullscreen -->
+              <button class="ctrl-btn" id="fullscreen-btn" title="Fullscreen (F)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Channel Metadata Header -->
+      <div class="channel-playing-header">
+        <div class="channel-meta-left">
+          <img id="playing-logo" class="channel-playing-logo" src="" alt="Channel Logo" />
+          <div class="channel-meta-info">
+            <h2 id="playing-title">Select a channel</h2>
+            <div class="channel-meta-badges">
+              <span id="playing-cat" class="badge badge-cat">General</span>
+              <span class="badge badge-live"><span class="badge-live-dot"></span>LIVE</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="channel-actions">
+          <button class="btn" id="back-to-browse-btn" onclick="exitPlayerMode()">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+            All Channels
+          </button>
+          <button class="btn btn-primary" onclick="openEmbedModal()">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="16 18 22 12 16 6"></polyline>
+              <polyline points="8 6 2 12 8 18"></polyline>
+            </svg>
+            Embed / iFrame
+          </button>
+        </div>
+      </div>
+
+      <!-- Diagnostics HUD (Clean, No DRM labels) -->
+      <div class="diagnostics-bar">
+        <div class="diag-item">
+          <span class="diag-label">Playback State</span>
+          <span id="diag-status" class="diag-value" style="color: var(--accent-emerald);">● LIVE BROADCAST</span>
+        </div>
+        <div class="diag-item">
+          <span class="diag-label">Resolution</span>
+          <span id="diag-res" class="diag-value">Auto</span>
+        </div>
+        <div class="diag-item">
+          <span class="diag-label">Bitrate</span>
+          <span id="diag-bitrate" class="diag-value">--</span>
+        </div>
+        <div class="diag-item">
+          <span class="diag-label">Buffer Health</span>
+          <span id="diag-buffer" class="diag-value">--</span>
+        </div>
+        <div class="diag-item">
+          <span class="diag-label">Codecs</span>
+          <span id="diag-codec" class="diag-value">--</span>
+        </div>
+      </div>
+
+      <!-- Broadcasting Timings / TV Guide -->
+      <section class="channel-guide-section" id="channel-guide-section" style="display: none;">
+        <div class="showcase-header">
+          <div class="showcase-title-wrap">
+            <span class="showcase-glow-dot"></span>
+            <h3 class="showcase-title">Broadcasting Timings</h3>
+          </div>
+          <span class="showcase-sub" id="channel-guide-count">Schedule</span>
+        </div>
+        <div class="channel-guide-list" id="channel-guide-list"></div>
+      </section>
+
+      <!-- Recommended / Related Channels Showcase (Fills empty space) -->
+      <section class="player-showcase">
+        <div class="showcase-header">
+          <div class="showcase-title-wrap">
+            <span class="showcase-glow-dot"></span>
+            <h3 class="showcase-title">More in <span id="showcase-cat-name">Live TV</span></h3>
+          </div>
+          <span class="showcase-sub" id="showcase-count-text">Top live streams</span>
+        </div>
+        <div class="showcase-grid" id="showcase-grid">
+          <!-- Dynamically injected channel cards -->
+        </div>
+      </section>
+
+      <!-- Quick Browse by Genre -->
+      <section class="genre-shortcuts-section">
+        <div class="showcase-header">
+          <div class="showcase-title-wrap">
+            <span class="showcase-glow-dot" style="background: var(--accent-cyan); box-shadow: 0 0 10px var(--accent-cyan);"></span>
+            <h3 class="showcase-title">Quick Genre Explorer</h3>
+          </div>
+          <span class="showcase-sub">Browse by category</span>
+        </div>
+        <div class="genre-grid" id="genre-grid">
+          <!-- Dynamically populated genre tiles -->
+        </div>
+      </section>
+
+      <!-- Curated Category Shelves: Sports, Kids, Movies, News -->
+      <div id="curated-shelves-container">
+        <!-- Dynamically injected category shelves -->
+      </div>
+
+      <!-- Legal Disclaimer Section -->
+      <footer class="legal-disclaimer-section">
+        <div class="legal-disclaimer-content">
+          <div class="legal-disclaimer-title">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="12" y1="8" x2="12" y2="12"></line>
+              <line x1="12" y1="16" x2="12.01" y2="16"></line>
+            </svg>
+            Disclaimer
+          </div>
+          <p class="legal-disclaimer-text">
+            <strong>AnyFilm TV</strong> is a link extractor and index. No video, audio or stream files are stored, uploaded or hosted on our servers. All streams are provided by third-party sources that are publicly available on the internet. We only organise and display links to them, in the same way a search engine does.
+          </p>
+          <div class="legal-copyright">
+            © 2026 AnyFilm TV • All stream links are indexed from external 3rd-party services.
+          </div>
+        </div>
+      </footer>
+    </main>
+
+    <!-- Right Section: Channel Grid & Categories Sidebar -->
+    <aside class="channel-sidebar">
+      <div class="categories-bar" id="categories-bar">
+        <!-- Dynamically injected category chips -->
+      </div>
+      <div class="channel-list-container" id="channel-list">
+        <!-- Dynamically injected channel cards -->
+      </div>
+    </aside>
+  </div>
+
+  <!-- Embed / iFrame Code Modal -->
+  <div class="modal-backdrop" id="embed-modal">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>Embed Channel Player (iFrame)</h3>
+        <button class="modal-close" onclick="closeEmbedModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size: 13px; color: var(--text-muted); line-height: 1.5;">
+          Copy this responsive iframe snippet to embed this live channel player directly into any website, blog, or dashboard:
+        </p>
+        <div class="embed-code-box" id="embed-snippet"></div>
+        <div style="display: flex; gap: 10px; justify-content: flex-end; margin-top: 8px;">
+          <a id="embed-preview-link" target="_blank" class="btn" style="text-decoration: none;">Open Standalone View</a>
+          <button id="copy-btn" class="btn btn-primary" onclick="copyEmbedCode()">Copy iFrame Code</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js?v=27"></script>
+</body>
+</html>
